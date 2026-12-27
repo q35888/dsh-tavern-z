@@ -550,7 +550,10 @@ export function decorateMessageElement(
 
   decoratedElements.add(el)
   elementDisposers.set(el, () => {
-    for (const fn of disposers) fn()
+    // 必须按后进先出（LIFO）顺序反向卸载嵌套的 DOM 美化层（typography -> inlineAsset -> textPass），防止节点还原错位导致文本复制
+    for (let i = disposers.length - 1; i >= 0; i--) {
+      disposers[i]!()
+    }
     if (hasTop) topSlot.remove()
     if (hasBottom) bottomSlot.remove()
   })

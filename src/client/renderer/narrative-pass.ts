@@ -73,6 +73,7 @@ function buildStyledNode(token: string): Node | null {
     const strong = document.createElement('strong')
     strong.className = 'tv3-rp-strong'
     strong.dataset.tv3RpStyled = '1'
+    strong.dataset.tv3RawToken = token
     strong.textContent = inner
     return strong
   }
@@ -82,6 +83,7 @@ function buildStyledNode(token: string): Node | null {
     const em = document.createElement('em')
     em.className = 'tv3-rp-action'
     em.dataset.tv3RpStyled = '1'
+    em.dataset.tv3RawToken = token
     em.textContent = inner
     return em
   }
@@ -96,6 +98,7 @@ function buildStyledNode(token: string): Node | null {
     const span = document.createElement('span')
     span.className = 'tv3-rp-dialogue'
     span.dataset.tv3RpStyled = '1'
+    span.dataset.tv3RawToken = token
     span.textContent = token
     return span
   }
@@ -157,6 +160,7 @@ export function applyInlineAssetImagePass(
       const wrap = document.createElement('span')
       wrap.className = 'tv3-inline-expr'
       wrap.dataset.tv3RpStyled = '1'
+      wrap.dataset.tv3RawToken = match[0]
       const img = document.createElement('img')
       img.className = 'tv3-inline-expr-img'
       img.alt = label

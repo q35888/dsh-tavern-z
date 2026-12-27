@@ -181,6 +181,12 @@ export function extractCleanMessageText(root: HTMLElement): string {
     if (matchesSelector(el, REASONING_SELECTOR)) return
     if (matchesSelector(el, '[data-code-block-banner]')) return
     if (isOwnOverlayElement(el)) return
+    // 原地美化节点（立绘卡、*斜体*、**粗体**、对话引号）携带原始文本，保证 extractCleanMessageText 100% 幂等不抖动
+    const rawToken = el.dataset?.tv3RawToken ?? el.getAttribute?.('data-tv3-raw-token')
+    if (typeof rawToken === 'string' && rawToken.length > 0) {
+      parts.push(rawToken)
+      return
+    }
     const inlineCode = isInlineCodeElement(el)
     const fence = inlineCode ? ((el.textContent || '').includes('`') ? '``' : '`') : ''
     if (fence) parts.push(fence)

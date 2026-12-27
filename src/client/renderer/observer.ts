@@ -110,6 +110,7 @@ const EXCLUDED_ANCESTOR_SELECTORS = [
 
 const OWN_MUTATION_CONTAINERS = [
   '[data-tv3-trailer="1"]',
+  '[data-tv3-rp-styled="1"]',
   '.tv3-workspace',
   '.tv3-sidebar',
   '.tv3-modal',
@@ -119,10 +120,13 @@ const OWN_MUTATION_CONTAINERS = [
   '.tv3-hud-float',
 ].join(', ')
 
-function isOnlyOwnTrailerNodes(nodes: NodeList): boolean {
+function isOnlyOwnDecoratedNodes(nodes: NodeList): boolean {
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i]
-    if (!(n instanceof HTMLElement) || n.dataset.tv3Trailer !== '1') {
+    if (!(n instanceof HTMLElement)) {
+      return false
+    }
+    if (n.dataset.tv3Trailer !== '1' && n.dataset.tv3RpStyled !== '1') {
       return false
     }
   }
@@ -172,6 +176,7 @@ export function startTavernObserver(): () => void {
   let rafId = 0
   let disposed = false
   let lastSessionKey = ''
+  let sweepingOwnDom = false
 
   const sweep = () => {
     rafId = 0
@@ -193,16 +198,24 @@ export function startTavernObserver(): () => void {
 
     syncStageBackdrop(detail, snap.bootstrap?.config ?? null)
     pruneDisconnectedDecorations()
-    const targets = collectMessageTargets(document)
-    for (let i = 0; i < targets.length; i++) {
-      const depth = (targets.length - 1 - i) * 2
-      decorateMessageElement(targets[i]!, detail, depth)
-    }
-    const greetingTargets = collectGreetingBubbleTargets(document, detail)
-    for (let i = 0; i < greetingTargets.length; i++) {
-      decorateMessageElement(greetingTargets[i]!, detail, targets.length * 2 + 1, {
-        isGreetingBubble: true,
-      })
+    sweepingOwnDom = true
+    let targets: HTMLElement[] = []
+    try {
+      targets = collectMessageTargets(document)
+      for (let i = 0; i < targets.length; i++) {
+        const depth = (targets.length - 1 - i) * 2
+        decorateMessageElement(targets[i]!, detail, depth)
+      }
+      const greetingTargets = collectGreetingBubbleTargets(document, detail)
+      for (let i = 0; i < greetingTargets.length; i++) {
+        decorateMessageElement(greetingTargets[i]!, detail, targets.length * 2 + 1, {
+          isGreetingBubble: true,
+        })
+      }
+    } finally {
+      // 清空本次 sweep 自身产生的 DOM 变更记录，彻底杜绝自激循环频闪
+      observer.takeRecords()
+      sweepingOwnDom = false
     }
     if (stCompatRuntime.hasActiveCompat()) {
       stChatDomBridge.sync(targets, detail, (ev, payload) =>
@@ -246,7 +259,7 @@ export function startTavernObserver(): () => void {
   }
 
   const observer = new MutationObserver((mutations) => {
-    if (disposed) return
+    if (disposed || sweepingOwnDom) return
     const detail = tavernStore.getActiveSessionDetail()
     if (!detail || !detail.binding.enabled) return
 
@@ -260,8 +273,8 @@ export function startTavernObserver(): () => void {
       if (
         m.type === 'childList' &&
         (m.addedNodes.length > 0 || m.removedNodes.length > 0) &&
-        isOnlyOwnTrailerNodes(m.addedNodes) &&
-        isOnlyOwnTrailerNodes(m.removedNodes)
+        isOnlyOwnDecoratedNodes(m.addedNodes) &&
+        isOnlyOwnDecoratedNodes(m.removedNodes)
       ) {
         continue
       }

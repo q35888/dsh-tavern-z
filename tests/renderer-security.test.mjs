@@ -646,6 +646,12 @@ test('End-to-end decorateMessageElement: folds CoT with inline <code> tags, pres
       if (idx >= 0) this.parentNode.childNodes.splice(idx, 1)
       this.parentNode = null
     }
+    removeChild(child) {
+      const idx = this.childNodes.indexOf(child)
+      if (idx >= 0) this.childNodes.splice(idx, 1)
+      if (child) child.parentNode = null
+      return child
+    }
   }
   class FakeText extends FakeNode {
     constructor(val) { super(3); this.nodeValue = val }
@@ -728,6 +734,7 @@ test('End-to-end decorateMessageElement: folds CoT with inline <code> tags, pres
   const prevDoc = globalThis.document
   globalThis.document = {
     createElement: (tag) => new FakeEl(tag),
+    createTextNode: (text) => new FakeText(String(text ?? '')),
   }
 
   try {
@@ -853,6 +860,43 @@ test('End-to-end decorateMessageElement: folds CoT with inline <code> tags, pres
     mod.disposeMessageDecoration(root2)
     assert.equal(uvOpen.nodeValue, '<UpdateVariable>\n<Analysis>\n分析变量\n</Analysis>')
     assert.equal(uvIndentedFence.dataset.tv3Folded, undefined)
+
+    // 5. Anti-flicker & anti-duplication guard: inline <img="Amelia/nervousness"> + Chinese dialogue + *action*
+    const root3 = new FakeEl('div', { 'data-chat-flow-kind': 'assistant-step', 'data-chat-group-part': 'response' })
+    const pExpr = new FakeEl('p')
+    pExpr.appendChild(new FakeText('<img="Amelia/nervousness">\n“A、Aria……让我帮你擦一下吧……” *轻声叹气* “该死！”'))
+    root3.appendChild(pExpr)
+    const detailWithAssets = {
+      ...detail,
+      card: {
+        id: 'card-aria',
+        name: 'Aria & Amelia',
+        assets: [{ name: 'Amelia/nervousness', uri: '/api/tavern/cards/card-aria/assets/Amelia_nervousness.webp', ext: 'webp' }],
+      },
+    }
+    // Simulate 10 consecutive MutationObserver sweeps: signature must stay strictly idempotent
+    mod.decorateMessageElement(root3, detailWithAssets, 0)
+    const firstSig = root3.dataset.tv3Sig
+    for (let k = 0; k < 10; k++) {
+      mod.decorateMessageElement(root3, detailWithAssets, 0)
+      assert.equal(root3.dataset.tv3Sig, firstSig, 'Signature must NOT drift across sweeps (anti-flicker)')
+    }
+    const countOccurrences = (haystack, needle) => haystack.split(needle).length - 1
+    assert.equal(countOccurrences(pExpr.textContent, '“该死！”'), 1, 'Dialogue must appear exactly once after repeated sweeps')
+    assert.equal(countOccurrences(pExpr.textContent, '“A、Aria……让我帮你擦一下吧……”'), 1)
+    assert.ok(pExpr.querySelector('.tv3-inline-expr'), 'Matched inline portrait card must be rendered')
+    assert.ok(pExpr.querySelector('.tv3-rp-dialogue'), 'Dialogue span must be styled')
+    assert.ok(pExpr.querySelector('.tv3-rp-action'), 'Action italic must be styled')
+
+    // Simulate 5 forced dispose + re-decorate cycles (verifies LIFO disposal restores DOM with zero duplication)
+    for (let k = 0; k < 5; k++) {
+      mod.disposeMessageDecoration(root3)
+      assert.equal(pExpr.textContent, '<img="Amelia/nervousness">\n“A、Aria……让我帮你擦一下吧……” *轻声叹气* “该死！”')
+      mod.decorateMessageElement(root3, detailWithAssets, 0)
+      assert.equal(countOccurrences(pExpr.textContent, '“该死！”'), 1, `No duplication on cycle ${k + 1}`)
+      assert.equal(countOccurrences(pExpr.textContent, '“A、Aria……让我帮你擦一下吧……”'), 1)
+    }
+    mod.disposeMessageDecoration(root3)
   } finally {
     globalThis.document = prevDoc
   }
