@@ -1,0 +1,12 @@
+{
+  "meta": {
+    "title": "Tavern Z",
+    "description": "Enhanced DeepSeek Harness roleplay suite (forked from dsh-tavern v3): Chub URL batch import with official galleries & related lorebooks, .charx/CCv3 asset hosting, prompt-level Chinese output rules, visual multi-greeting episode picker, immersive stage backdrop, and narrative typography polish."
+  },
+  "panel": {
+    "title": "Tavern",
+    "rightTabTitle": "Tavern State",
+    "rightGuideTitle": "Tavern state & variables",
+    "rightGuideDesc": "Browse character galleries, toggle stage backdrop, inspect live MUV/ERA variables, greetings, and session memory."
+  }
+}

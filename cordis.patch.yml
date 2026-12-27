@@ -1,0 +1,17 @@
+- insert:
+    - id: tavern
+      name: 'dsh-tavern-z'
+      config: {}
+    - id: preset-tavern
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tavern
+        name: '酒馆模式'
+        description: '沉浸式中文角色扮演与酒馆工作台模式（随 dsh-tavern-z 插件自动装卸，卸载后零残留）'
+        order: 50
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: ''
+              includeRuntimeContext: false
