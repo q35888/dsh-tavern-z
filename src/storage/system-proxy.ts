@@ -210,6 +210,8 @@ export interface FetchRemoteBufferOptions {
   maxRedirects?: number
   userAgent?: string
   accept?: string
+  /** 可选附加请求头（例如 Chub API 所需的 Origin / Referer） */
+  extraHeaders?: Record<string, string>
   /** Optional explicit proxy override (primarily for tests). */
   proxyUrl?: string | null
 }
@@ -223,7 +225,13 @@ function buildProxyAuthHeader(proxyUrl: URL): string | undefined {
 async function fetchSingleHopViaHttpProxy(
   target: URL,
   proxy: URL,
-  opts: { maxBytes: number; timeoutMs: number; userAgent: string; accept: string },
+  opts: {
+    maxBytes: number
+    timeoutMs: number
+    userAgent: string
+    accept: string
+    extraHeaders?: Record<string, string>
+  },
 ): Promise<{
   status: number
   statusText: string
@@ -305,6 +313,7 @@ async function fetchSingleHopViaHttpProxy(
             Host: target.host,
             'User-Agent': opts.userAgent,
             Accept: opts.accept,
+            ...(opts.extraHeaders ?? {}),
             Connection: 'close',
             ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
           },
@@ -359,6 +368,7 @@ async function fetchSingleHopViaHttpProxy(
             Host: target.host,
             'User-Agent': opts.userAgent,
             Accept: opts.accept,
+            ...(opts.extraHeaders ?? {}),
             Connection: 'close',
           },
           createConnection: () => tlsSocket,
@@ -377,7 +387,13 @@ async function fetchSingleHopViaHttpProxy(
 
 async function fetchSingleHopDirect(
   target: URL,
-  opts: { maxBytes: number; timeoutMs: number; userAgent: string; accept: string },
+  opts: {
+    maxBytes: number
+    timeoutMs: number
+    userAgent: string
+    accept: string
+    extraHeaders?: Record<string, string>
+  },
 ): Promise<{
   status: number
   statusText: string
@@ -392,6 +408,7 @@ async function fetchSingleHopDirect(
     headers: {
       'User-Agent': opts.userAgent,
       Accept: opts.accept,
+      ...(opts.extraHeaders ?? {}),
     },
   })
 
@@ -475,6 +492,7 @@ export async function fetchBufferWithSystemProxy(
   const maxRedirects = options.maxRedirects ?? 5
   const userAgent = options.userAgent ?? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) dsh-tavern'
   const accept = options.accept ?? '*/*'
+  const extraHeaders = options.extraHeaders
 
   const resolvedProxyStr =
     options.proxyUrl !== undefined ? options.proxyUrl : await detectSystemProxyUrl()
@@ -510,6 +528,7 @@ export async function fetchBufferWithSystemProxy(
           timeoutMs,
           userAgent,
           accept,
+          extraHeaders,
         })
         status = viaProxy.status
         statusText = viaProxy.statusText
@@ -526,6 +545,7 @@ export async function fetchBufferWithSystemProxy(
             timeoutMs,
             userAgent,
             accept,
+            extraHeaders,
           })
           status = direct.status
           statusText = direct.statusText
@@ -543,6 +563,7 @@ export async function fetchBufferWithSystemProxy(
         timeoutMs,
         userAgent,
         accept,
+        extraHeaders,
       })
       status = direct.status
       statusText = direct.statusText

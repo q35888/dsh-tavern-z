@@ -3,6 +3,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { inflateRawSync, inflateSync } from 'node:zlib'
@@ -63,6 +64,71 @@ const MAX_CHUB_RELATED_LOREBOOKS = 3
 
 const CHUB_BROWSER_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const CHUB_API_HEADERS: Record<string, string> = {
+  Origin: 'https://chub.ai',
+  Referer: 'https://chub.ai/',
+}
+
+/**
+ * 请求 Chub Gateway JSON 接口；当 Cloudflare/WAF 对 Node OpenSSL 指纹返回 403 时，
+ * 安全回退到无 shell 参数数组的系统 curl（仅限已校验为 https://gateway.chub.ai/ 的只读 GET）。
+ */
+async function fetchChubJson(url: string, maxBytes: number): Promise<Record<string, unknown> | null> {
+  let res
+  try {
+    res = await fetchBufferWithSystemProxy(url, {
+      maxBytes,
+      timeoutMs: 15_000,
+      userAgent: CHUB_BROWSER_UA,
+      accept: 'application/json,text/plain,*/*;q=0.8',
+      extraHeaders: CHUB_API_HEADERS,
+    })
+    if (res.status >= 200 && res.status < 300 && res.buffer.length > 0) {
+      const parsed: unknown = JSON.parse(res.buffer.toString('utf8'))
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null
+    }
+  } catch {
+    // 继续尝试 curl 回退
+  }
+
+  if (!/^https:\/\/gateway\.chub\.ai\/api\//i.test(url)) return null
+  return await new Promise<Record<string, unknown> | null>((resolve) => {
+    execFile(
+      'curl',
+      [
+        '-sS',
+        '-f',
+        '--max-time',
+        '15',
+        '-H',
+        `User-Agent: ${CHUB_BROWSER_UA}`,
+        '-H',
+        'Accept: application/json, text/plain, */*',
+        '-H',
+        'Origin: https://chub.ai',
+        '-H',
+        'Referer: https://chub.ai/',
+        url,
+      ],
+      { maxBuffer: maxBytes },
+      (err, stdout) => {
+        if (err || !stdout) return resolve(null)
+        try {
+          const parsed: unknown = JSON.parse(stdout)
+          resolve(
+            parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+              ? (parsed as Record<string, unknown>)
+              : null,
+          )
+        } catch {
+          resolve(null)
+        }
+      },
+    )
+  })
+}
 
 interface ChubRemoteEnrichment {
   sourceUrl: string
@@ -82,51 +148,33 @@ async function fetchChubEnrichment(
   }
 
   // 并行拉取轻量 avatar.webp 与 Chub 角色元信息 API
-  const [avatarSettled, apiSettled] = await Promise.allSettled([
+  const [avatarSettled, apiJson] = await Promise.all([
     fetchBufferWithSystemProxy(chub.avatarUrl, {
       maxBytes: MAX_AVATAR_BYTES,
       timeoutMs: 12_000,
       userAgent: CHUB_BROWSER_UA,
       accept: 'image/webp,image/png,*/*;q=0.8',
-    }),
-    fetchBufferWithSystemProxy(chub.apiUrl, {
-      maxBytes: 2 * 1024 * 1024,
-      timeoutMs: 15_000,
-      userAgent: CHUB_BROWSER_UA,
-      accept: 'application/json,text/plain,*/*;q=0.8',
-    }),
+    }).catch(() => null),
+    fetchChubJson(chub.apiUrl, 2 * 1024 * 1024),
   ])
 
   if (
-    avatarSettled.status === 'fulfilled' &&
-    avatarSettled.value.status >= 200 &&
-    avatarSettled.value.status < 300 &&
-    avatarSettled.value.buffer.length > 0
+    avatarSettled &&
+    avatarSettled.status >= 200 &&
+    avatarSettled.status < 300 &&
+    avatarSettled.buffer.length > 0
   ) {
-    const ct = avatarSettled.value.contentType
+    const ct = avatarSettled.contentType
     const mime = ct.includes('png') ? 'image/png' : ct.includes('jpeg') ? 'image/jpeg' : 'image/webp'
-    result.avatarDataUrl = `data:${mime};base64,${avatarSettled.value.buffer.toString('base64')}`
+    result.avatarDataUrl = `data:${mime};base64,${avatarSettled.buffer.toString('base64')}`
   }
 
-  if (
-    apiSettled.status !== 'fulfilled' ||
-    apiSettled.value.status < 200 ||
-    apiSettled.value.status >= 300 ||
-    apiSettled.value.buffer.length === 0
-  ) {
-    return result
-  }
-
-  let node: Record<string, unknown> | null = null
-  try {
-    const parsed = JSON.parse(apiSettled.value.buffer.toString('utf8')) as Record<string, unknown>
-    const rawNode = parsed.node && typeof parsed.node === 'object' ? parsed.node : parsed
-    if (rawNode && typeof rawNode === 'object' && !Array.isArray(rawNode)) {
-      node = rawNode as Record<string, unknown>
-    }
-  } catch {
-    return result
-  }
+  if (!apiJson) return result
+  const rawNode = apiJson.node && typeof apiJson.node === 'object' ? apiJson.node : apiJson
+  const node =
+    rawNode && typeof rawNode === 'object' && !Array.isArray(rawNode)
+      ? (rawNode as Record<string, unknown>)
+      : null
   if (!node) return result
 
   if (typeof node.tagline === 'string' && node.tagline.trim()) {
@@ -149,17 +197,11 @@ async function fetchChubEnrichment(
     subTasks.push(
       (async () => {
         try {
-          const gRes = await fetchBufferWithSystemProxy(
+          const gJson = await fetchChubJson(
             `https://gateway.chub.ai/api/gallery/project/${projectId}`,
-            {
-              maxBytes: 2 * 1024 * 1024,
-              timeoutMs: 15_000,
-              userAgent: CHUB_BROWSER_UA,
-              accept: 'application/json',
-            },
+            2 * 1024 * 1024,
           )
-          if (gRes.status >= 200 && gRes.status < 300 && gRes.buffer.length > 0) {
-            const gJson = JSON.parse(gRes.buffer.toString('utf8')) as Record<string, unknown>
+          if (gJson) {
             const nodes = Array.isArray(gJson.nodes) ? gJson.nodes : []
             const seen = new Set<string>()
             for (let i = 0; i < nodes.length && result.gallery.length < MAX_CHUB_GALLERY_ITEMS; i++) {
@@ -190,17 +232,11 @@ async function fetchChubEnrichment(
     subTasks.push(
       (async () => {
         try {
-          const lbRes = await fetchBufferWithSystemProxy(
+          const lbJson = await fetchChubJson(
             `https://gateway.chub.ai/api/lorebooks/${lbId}?full=true`,
-            {
-              maxBytes: 4 * 1024 * 1024,
-              timeoutMs: 15_000,
-              userAgent: CHUB_BROWSER_UA,
-              accept: 'application/json',
-            },
+            4 * 1024 * 1024,
           )
-          if (lbRes.status >= 200 && lbRes.status < 300 && lbRes.buffer.length > 0) {
-            const lbJson = JSON.parse(lbRes.buffer.toString('utf8')) as Record<string, unknown>
+          if (lbJson) {
             const lbNode = (lbJson.node && typeof lbJson.node === 'object' ? lbJson.node : lbJson) as Record<
               string,
               unknown
@@ -520,9 +556,9 @@ export function handleCardImport(
       }
       inspection.card.gallery = merged
       inspection.summary.galleryCount = merged.length
-      if (!inspection.card.backgroundImage && merged[0]?.uri) {
-        inspection.card.backgroundImage = merged[0].uri
-      }
+    }
+    if (!inspection.card.backgroundImage && inspection.card.gallery?.[0]?.uri) {
+      inspection.card.backgroundImage = inspection.card.gallery[0].uri
     }
     if (chubEnrich.relatedLorebooks.length > 0) {
       if (!inspection.embeddedWorldbook) {
