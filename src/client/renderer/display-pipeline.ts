@@ -41,8 +41,9 @@ import {
   matchesSelector,
 } from './dom-utils'
 import { mountIllustrationTrailer } from './illustration-trailer'
-import { applyNarrativeTypographyPass } from './narrative-pass'
+import { applyInlineAssetImagePass, applyNarrativeTypographyPass } from './narrative-pass'
 import {
+  findMatchingCardAsset,
   renderCardAssetImages,
   renderCharacterHeaderBar,
   renderEmbeddedStoryImages,
@@ -337,6 +338,15 @@ export function decorateMessageElement(
   // 3a. 角色名牌 + 场景胶囊状态栏 + 角色卡差分立绘 + 内嵌场景插图
   const assetImages = semantic.assetImages ?? []
   const embeddedImages = semantic.embeddedImages ?? []
+  const cardAssets = detail.card?.assets ?? []
+  const matchedAssetDirectives =
+    cardAssets.length > 0
+      ? assetImages.filter((a) => findMatchingCardAsset(a.assetName, cardAssets) !== null)
+      : []
+  const unmatchedAssetDirectives =
+    cardAssets.length > 0
+      ? assetImages.filter((a) => findMatchingCardAsset(a.assetName, cardAssets) === null)
+      : assetImages
   let renderedAssetCount = 0
   let renderedEmbeddedImgCount = 0
   if (enableNarrativeStyling && detail.card) {
@@ -349,9 +359,6 @@ export function decorateMessageElement(
   }
   if (bracketSceneHeader && bracketSceneHeader.fields.length >= 2) {
     renderSceneHeaderBar(topSlot, bracketSceneHeader.fields)
-  }
-  if (assetImages.length > 0 && detail.card?.assets && detail.card.assets.length > 0) {
-    renderedAssetCount = renderCardAssetImages(topSlot, assetImages, detail.card.assets)
   }
   if (embeddedImages.length > 0) {
     const existingImgSrcs = new Set(
@@ -464,7 +471,7 @@ export function decorateMessageElement(
   ]
   const stripTagTokens: string[] = [
     ...semantic.wrapperTags,
-    ...assetImages.map((a) => a.rawMatch),
+    ...unmatchedAssetDirectives.map((a) => a.rawMatch),
   ]
 
   const hasSemanticBlocks =
@@ -486,6 +493,19 @@ export function decorateMessageElement(
     { foldTargets, stripTagTokens },
   )
   disposers.push(textPass.dispose)
+
+  // 7a. 有真实差分立绘时优先在正文中原地替换 `<img="Aria/pride">` 为真实立绘卡；未命中的回退到顶部展架
+  if (matchedAssetDirectives.length > 0) {
+    const inlinePass = applyInlineAssetImagePass(el, cardAssets)
+    disposers.push(inlinePass.dispose)
+    renderedAssetCount = inlinePass.renderedNames.size
+    const notRenderedInline = matchedAssetDirectives.filter(
+      (a) => !inlinePass.renderedNames.has(a.assetName.toLowerCase()),
+    )
+    if (notRenderedInline.length > 0) {
+      renderedAssetCount += renderCardAssetImages(topSlot, notRenderedInline, cardAssets)
+    }
+  }
 
   // 7b. RP 叙事阅读排版美化（修复残留裸露 *星号*、高亮对话引号、舒适段落节奏）
   if (enableNarrativeStyling) {

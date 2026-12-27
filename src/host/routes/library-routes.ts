@@ -57,7 +57,7 @@ import {
 } from './http-utils'
 
 const MAX_REMOTE_CARD_BYTES = 35 * 1024 * 1024 // 35 MB remote PNG/JSON download cap
-const MAX_EMBEDDED_ASSET_FILES = 128
+const MAX_EMBEDDED_ASSET_FILES = 256
 const MAX_SINGLE_ASSET_BYTES = 8 * 1024 * 1024
 const MAX_CHUB_GALLERY_ITEMS = 40
 const MAX_CHUB_RELATED_LOREBOOKS = 3
@@ -155,7 +155,7 @@ async function fetchChubEnrichment(
       userAgent: CHUB_BROWSER_UA,
       accept: 'image/webp,image/png,*/*;q=0.8',
     }).catch(() => null),
-    fetchChubJson(chub.apiUrl, 2 * 1024 * 1024),
+    fetchChubJson(chub.apiUrl, 20 * 1024 * 1024),
   ])
 
   if (
@@ -280,6 +280,83 @@ const ASSET_MIME_MAP: Record<string, string> = {
   avif: 'image/avif',
 }
 
+function detectImageExtFromBytes(bytes: Uint8Array): string | null {
+  if (bytes.length >= 12) {
+    if (
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    ) {
+      return 'webp'
+    }
+    if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+      return 'avif'
+    }
+  }
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return 'png'
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'jpg'
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return 'gif'
+  }
+  return null
+}
+
+/**
+ * 提取 RisuAI 角色卡 `extensions.risuai.additionalAssets` 中以内联纯 Base64 或 data URL 存放的差分表情图。
+ */
+function extractRisuInlineAssets(rawCard: Record<string, unknown>): CharxEmbeddedFile[] {
+  const data =
+    rawCard.data && typeof rawCard.data === 'object' && !Array.isArray(rawCard.data)
+      ? (rawCard.data as Record<string, unknown>)
+      : rawCard
+  const extObj =
+    data.extensions && typeof data.extensions === 'object' && !Array.isArray(data.extensions)
+      ? (data.extensions as Record<string, unknown>)
+      : null
+  const risuai =
+    extObj?.risuai && typeof extObj.risuai === 'object' && !Array.isArray(extObj.risuai)
+      ? (extObj.risuai as Record<string, unknown>)
+      : null
+  const list = Array.isArray(risuai?.additionalAssets) ? risuai.additionalAssets : []
+  if (list.length === 0) return []
+
+  const out: CharxEmbeddedFile[] = []
+  for (let i = 0; i < list.length && out.length < MAX_EMBEDDED_ASSET_FILES; i++) {
+    const item = list[i]
+    if (!Array.isArray(item) || item.length < 2) continue
+    const name = String(item[0] ?? '').trim()
+    const rawPayload = typeof item[1] === 'string' ? item[1].trim() : ''
+    if (!name || !rawPayload) continue
+    if (/^https?:\/\//i.test(rawPayload) || rawPayload.startsWith('/api/tavern/')) continue
+    const cleanedB64 = rawPayload.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').replace(/\s+/g, '')
+    if (cleanedB64.length < 32 || !/^[A-Za-z0-9+/=]+$/.test(cleanedB64.slice(0, 32))) continue
+    try {
+      const buf = Buffer.from(cleanedB64, 'base64')
+      if (buf.length === 0 || buf.length > MAX_SINGLE_ASSET_BYTES) continue
+      const detectedExt = detectImageExtFromBytes(buf)
+      if (!detectedExt) continue
+      out.push({
+        entryPath: `risuai/${name}.${detectedExt}`,
+        name,
+        ext: detectedExt,
+        bytes: buf,
+      })
+    } catch {
+      // 跳过损坏的单条 base64 资产
+    }
+  }
+  return out
+}
+
 function sanitizeAssetFilename(rawName: string, ext: string, index: number): string {
   const safeBase = rawName
     .replace(/[^a-zA-Z0-9._-]+/g, '_')
@@ -337,10 +414,11 @@ function persistCharxAssets(
     const logicalName = (meta?.name || f.name).trim()
     if (!logicalName) continue
 
-    let fileName = sanitizeAssetFilename(logicalName, meta?.ext || f.ext, i)
+    const realExt = detectImageExtFromBytes(f.bytes) || meta?.ext || f.ext
+    let fileName = sanitizeAssetFilename(logicalName, realExt, i)
     let suffix = 1
     while (usedFiles.has(fileName.toLowerCase())) {
-      fileName = sanitizeAssetFilename(`${logicalName}_${suffix++}`, meta?.ext || f.ext, i)
+      fileName = sanitizeAssetFilename(`${logicalName}_${suffix++}`, realExt, i)
     }
     usedFiles.add(fileName.toLowerCase())
 
@@ -360,7 +438,7 @@ function persistCharxAssets(
         name: logicalName,
         uri: url,
         type: meta?.type || 'emotion',
-        ext: f.ext,
+        ext: realExt,
       })
     }
   }
@@ -541,6 +619,11 @@ export function handleCardImport(
   }
 
   const inspection = inspectAndParseCard(rawCard, { avatarDataUrl, fallbackName })
+  // 从 PNG/JSON 卡的 extensions.risuai.additionalAssets 中提取纯 Base64 差分立绘
+  const risuInlineFiles = extractRisuInlineAssets(rawCard)
+  if (risuInlineFiles.length > 0) {
+    charxEmbeddedFiles = [...charxEmbeddedFiles, ...risuInlineFiles]
+  }
   // 合并 Chub 元信息：官方画廊图集、tagline、来源链接及外链关联世界书
   if (chubEnrich) {
     inspection.card.sourceUrl = chubEnrich.sourceUrl

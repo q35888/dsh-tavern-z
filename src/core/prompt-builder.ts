@@ -55,6 +55,10 @@ function buildPreferChineseRules(hasRealCardAssets: boolean): string {
     lines.push(
       '- 当前角色卡未携带可渲染的本地差分立绘文件，请忽略角色卡或世界书中要求输出 <img="..."> 表情指令的规则，不要在正文中输出任何裸露的 <img="..."> 标签。',
     )
+  } else {
+    lines.push(
+      '- 当前角色卡已配备真实可渲染的差分立绘文件：请严格保留角色卡或世界书规定的 <img="角色/表情"> 标签格式（原样保留英文表情指令名，置于对应角色台词前一行），其余正文与台词全部用自然简体中文写作。',
+    )
   }
   return lines.join('\n')
 }

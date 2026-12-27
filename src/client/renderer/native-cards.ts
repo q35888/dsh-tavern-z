@@ -217,7 +217,7 @@ const EMOTION_ZH_MAP: Record<string, string> = {
   horny: '动情',
 }
 
-function formatEmotionLabel(raw: string): string {
+export function formatEmotionLabel(raw: string): string {
   const cleaned = raw.trim().replace(/\.[^./]+$/, '')
   if (!cleaned) return ''
   const parts = cleaned.split('/').map((s) => s.trim()).filter(Boolean)
@@ -231,7 +231,10 @@ function formatEmotionLabel(raw: string): string {
   return zh ?? cleaned
 }
 
-function findMatchingCardAsset(assetName: string, assets: readonly CardAssetEntry[]): CardAssetEntry | null {
+export function findMatchingCardAsset(
+  assetName: string,
+  assets: readonly CardAssetEntry[],
+): CardAssetEntry | null {
   if (assets.length === 0) return null
   const target = assetName.trim().toLowerCase()
   const targetNoExt = target.replace(/\.[^./]+$/, '')

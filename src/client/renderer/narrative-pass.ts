@@ -9,6 +9,7 @@
  *  - Restores every replaced Text node verbatim on `dispose()`.
  */
 
+import type { CardAssetEntry } from '../../core/types'
 import {
   ELEMENT_NODE,
   REASONING_SELECTOR,
@@ -18,6 +19,8 @@ import {
   isReasoningElement,
   matchesSelector,
 } from './dom-utils'
+import { findMatchingCardAsset, formatEmotionLabel, openNativeImageLightbox } from './native-cards'
+import { attachSafeImageFallback } from './stage-backdrop'
 
 const SKIP_TAGS = new Set([
   'PRE',
@@ -38,6 +41,9 @@ const SKIP_TAGS = new Set([
 // 顺序优先级：粗体 **...** → 单星号动作/拟声 *...* → 中文引号对话 → 英文双引号对话
 const RP_INLINE_TOKEN_RE =
   /(\*\*[^*\r\n]{1,180}?\*\*|\*(?!\s)[^*\r\n]{1,180}?(?<!\s)\*|“[^”\r\n]{1,420}”|「[^」\r\n]{1,420}」|『[^』\r\n]{1,420}』|(?<![A-Za-z0-9_])"[^"\r\n]{2,420}"(?![A-Za-z0-9_]))/g
+
+const INLINE_ASSET_IMG_RE =
+  /<img\s*=\s*(?:"([^"\r\n<>]{1,160})"|'([^'\r\n<>]{1,160})'|([^\s>"'<>]{1,160}))\s*\/?>/gi
 
 interface ReplacementRecord {
   original: Text
@@ -96,6 +102,111 @@ function buildStyledNode(token: string): Node | null {
   return null
 }
 
+/**
+ * 将正文中匹配角色卡真实立绘资产的 `<img="Aria/pride">` 标签原地替换为可点击放大的表情立绘卡片。
+ * 严格零 innerHTML，且在 dispose() 时完整还原原 Text 节点。
+ */
+export function applyInlineAssetImagePass(
+  root: HTMLElement,
+  assets: readonly CardAssetEntry[] | undefined,
+): { renderedNames: Set<string>; dispose: () => void } {
+  const renderedNames = new Set<string>()
+  if (!root || !assets?.length || isReasoningElement(root) || typeof document === 'undefined') {
+    return { renderedNames, dispose: () => {} }
+  }
+
+  const replacements: ReplacementRecord[] = []
+  const textNodes: Text[] = []
+
+  const collect = (node: Node) => {
+    if (node.nodeType === TEXT_NODE) {
+      const val = node.nodeValue || ''
+      if (val && /<img\s*=/i.test(val)) textNodes.push(node as Text)
+      return
+    }
+    if (node.nodeType !== ELEMENT_NODE) return
+    const el = node as HTMLElement
+    if (shouldSkipSubtree(el)) return
+    for (let i = 0; i < el.childNodes.length; i++) {
+      collect(el.childNodes[i]!)
+    }
+  }
+
+  for (let i = 0; i < root.childNodes.length; i++) {
+    collect(root.childNodes[i]!)
+  }
+
+  for (const textNode of textNodes) {
+    const parent = textNode.parentNode
+    if (!parent) continue
+    const raw = textNode.nodeValue || ''
+    INLINE_ASSET_IMG_RE.lastIndex = 0
+    let match: RegExpExecArray | null
+    let lastIdx = 0
+    const inserted: Node[] = []
+    let matchedAny = false
+
+    while ((match = INLINE_ASSET_IMG_RE.exec(raw)) !== null) {
+      const assetName = (match[1] || match[2] || match[3] || '').trim()
+      const hit = assetName ? findMatchingCardAsset(assetName, assets) : null
+      if (!hit) continue
+      if (match.index > lastIdx) {
+        inserted.push(document.createTextNode(raw.slice(lastIdx, match.index)))
+      }
+      const label = formatEmotionLabel(assetName) || hit.name
+      const wrap = document.createElement('span')
+      wrap.className = 'tv3-inline-expr'
+      wrap.dataset.tv3RpStyled = '1'
+      const img = document.createElement('img')
+      img.className = 'tv3-inline-expr-img'
+      img.alt = label
+      attachSafeImageFallback(img, hit.uri)
+      img.addEventListener('click', () => openNativeImageLightbox(hit.uri, label))
+      wrap.appendChild(img)
+      if (label) {
+        const cap = document.createElement('span')
+        cap.className = 'tv3-inline-expr-cap'
+        cap.textContent = label
+        wrap.appendChild(cap)
+      }
+      inserted.push(wrap)
+      renderedNames.add(assetName.toLowerCase())
+      lastIdx = match.index + match[0].length
+      matchedAny = true
+    }
+
+    if (!matchedAny) continue
+    if (lastIdx < raw.length) {
+      inserted.push(document.createTextNode(raw.slice(lastIdx)))
+    }
+    for (const node of inserted) {
+      parent.insertBefore(node, textNode)
+    }
+    parent.removeChild(textNode)
+    replacements.push({ original: textNode, inserted })
+  }
+
+  let disposed = false
+  return {
+    renderedNames,
+    dispose: () => {
+      if (disposed) return
+      disposed = true
+      for (let i = replacements.length - 1; i >= 0; i--) {
+        const rec = replacements[i]!
+        const first = rec.inserted.find((n) => n.parentNode !== null)
+        const parent = first?.parentNode
+        if (parent && first) {
+          parent.insertBefore(rec.original, first)
+        }
+        for (const n of rec.inserted) {
+          if (n.parentNode) n.parentNode.removeChild(n)
+        }
+      }
+      replacements.length = 0
+    },
+  }
+}
 /**
  * Apply reversible narrative typography enhancements to a decorated assistant message element.
  */

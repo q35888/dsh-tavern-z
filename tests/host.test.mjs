@@ -444,6 +444,34 @@ test('v3.7.0 dsh-tavern-z: media-proxy SSRF guard, .charx asset extraction & hos
     assert.equal(bindRes.statusCode, 200)
     assert.equal(bindRes.json.data.binding.backdropUrl, saved.assets[0].uri)
 
+    // 5. RisuAI extensions.risuai.additionalAssets raw-base64 WebP images are extracted & served cleanly
+    const tinyWebpB64 = 'UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA='
+    const risuImport = await invokeApi(host.requestHandler, 'POST', '/api/tavern/cards/import', {
+      fileName: 'aria-risu.json',
+      jsonText: JSON.stringify({
+        spec: 'chara_card_v2',
+        data: {
+          name: 'Aria Risu 测试',
+          description: '带 RisuAI 纯 Base64 表情图',
+          first_mes: '<img="Aria/pride">"你好！"',
+          extensions: {
+            risuai: {
+              additionalAssets: [['Aria/pride', tinyWebpB64, 'png']],
+            },
+          },
+        },
+      }),
+      dryRun: false,
+    })
+    assert.equal(risuImport.statusCode, 201)
+    const risuCard = risuImport.json.data.card
+    assert.equal(risuCard.assets.length, 1)
+    assert.equal(risuCard.assets[0].name, 'Aria/pride')
+    assert.equal(risuCard.assets[0].ext, 'webp')
+    const risuAssetRes = await invokeApi(host.requestHandler, 'GET', risuCard.assets[0].uri)
+    assert.equal(risuAssetRes.statusCode, 200)
+    assert.equal(risuAssetRes.headers['content-type'] ?? risuAssetRes.headers['Content-Type'], 'image/webp')
+
     host.dispose()
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
